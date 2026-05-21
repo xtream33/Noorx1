@@ -1,0 +1,4 @@
+const Q = ['What is your biggest fear?','What is the most embarrassing thing you have done?','What is your biggest secret?','Have you ever lied to your best friend?','What is your worst habit?','Who was your first crush?','What is something you have never told anyone?','What are you most insecure about?','What is the most childish thing you still do?','Have you ever cheated on a test?','What is your guilty pleasure?','What would you change about yourself?'];
+module.exports = { name: 'truth', category: 'fun', description: 'Get a truth question',
+  execute: async (sock, msg) => { await sock.sendMessage(msg.key.remoteJid, { text: '\ud83d\udd2e *TRUTH*\n\u2501\u2501\u2501\u2501\u2501\u2501\u2501\u2501\u2501\u2501\u2501\u2501\u2501\n' + Q[Math.floor(Math.random()*Q.length)] }); }
+};

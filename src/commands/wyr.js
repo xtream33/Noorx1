@@ -1,0 +1,4 @@
+const W = ['Would you rather be rich or famous?','Would you rather fly or be invisible?','Would you rather live without music or without internet?','Would you rather always be hot or always be cold?','Would you rather have no phone or no friends?','Would you rather speak every language or play every instrument?','Would you rather be 10 years older or 10 years younger?','Would you rather always tell the truth or always lie?','Would you rather be the smartest or the funniest person?','Would you rather lose all memories or never make new ones?'];
+module.exports = { name: 'wyr', category: 'fun', description: 'Would you rather question',
+  execute: async (sock, msg) => { await sock.sendMessage(msg.key.remoteJid, { text: '\ud83e\udd14 *WOULD YOU RATHER*\n\u2501\u2501\u2501\u2501\u2501\u2501\u2501\u2501\u2501\u2501\u2501\u2501\n' + W[Math.floor(Math.random()*W.length)] + '\n\n_Reply with your choice!_' }); }
+};
