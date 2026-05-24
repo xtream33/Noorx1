@@ -1,5 +1,111 @@
 {
-  "commands": {},
-  "startedAt": "2026-05-21T16:43:16.603Z",
-  "totalMessages": 0
+  "commands": {
+    "menu": {
+      "uses": 8,
+      "errors": 0,
+      "lastUsed": "2026-05-24T06:16:59.828Z"
+    },
+    "wallpaper": {
+      "uses": 3,
+      "errors": 0,
+      "lastUsed": "2026-05-24T05:57:58.819Z"
+    },
+    "shazam": {
+      "uses": 1,
+      "errors": 0,
+      "lastUsed": "2026-05-21T20:49:05.931Z"
+    },
+    "antidelete": {
+      "uses": 3,
+      "errors": 0,
+      "lastUsed": "2026-05-21T20:51:38.753Z"
+    },
+    "setprefix": {
+      "uses": 2,
+      "errors": 0,
+      "lastUsed": "2026-05-24T05:56:56.667Z"
+    },
+    "autotyping": {
+      "uses": 2,
+      "errors": 0,
+      "lastUsed": "2026-05-21T20:54:30.568Z"
+    },
+    "hack": {
+      "uses": 6,
+      "errors": 0,
+      "lastUsed": "2026-05-21T21:05:26.302Z"
+    },
+    "pp": {
+      "uses": 3,
+      "errors": 0,
+      "lastUsed": "2026-05-21T21:05:28.440Z"
+    },
+    "song": {
+      "uses": 1,
+      "errors": 0,
+      "lastUsed": "2026-05-21T21:01:25.787Z"
+    },
+    "ai": {
+      "uses": 2,
+      "errors": 0,
+      "lastUsed": "2026-05-21T21:03:59.012Z"
+    },
+    "vv": {
+      "uses": 3,
+      "errors": 0,
+      "lastUsed": "2026-05-21T21:29:38.308Z"
+    },
+    "antitrace": {
+      "uses": 2,
+      "errors": 0,
+      "lastUsed": "2026-05-21T21:19:35.924Z"
+    },
+    "help": {
+      "uses": 1,
+      "errors": 0,
+      "lastUsed": "2026-05-21T21:20:45.687Z"
+    },
+    "tts": {
+      "uses": 9,
+      "errors": 0,
+      "lastUsed": "2026-05-24T06:17:49.668Z"
+    },
+    "ocr": {
+      "uses": 2,
+      "errors": 0,
+      "lastUsed": "2026-05-21T21:38:34.777Z"
+    },
+    "movie": {
+      "uses": 2,
+      "errors": 0,
+      "lastUsed": "2026-05-21T21:40:48.681Z"
+    },
+    "afk": {
+      "uses": 2,
+      "errors": 0,
+      "lastUsed": "2026-05-21T21:42:27.173Z"
+    },
+    "news": {
+      "uses": 2,
+      "errors": 0,
+      "lastUsed": "2026-05-21T21:42:02.537Z"
+    },
+    "truth": {
+      "uses": 1,
+      "errors": 0,
+      "lastUsed": "2026-05-24T05:58:14.470Z"
+    },
+    "ytmp4": {
+      "uses": 2,
+      "errors": 0,
+      "lastUsed": "2026-05-24T06:18:37.782Z"
+    },
+    "dl": {
+      "uses": 1,
+      "errors": 0,
+      "lastUsed": "2026-05-24T06:03:48.777Z"
+    }
+  },
+  "startedAt": "2026-05-24T06:16:14.079Z",
+  "totalMessages": 118
 }

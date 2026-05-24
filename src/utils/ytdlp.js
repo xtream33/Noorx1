@@ -1,26 +1,43 @@
 'use strict';
-const { exec, execSync } = require('child_process');
+const { execFile } = require('child_process');
 const https = require('https');
 const http  = require('http');
 const fs    = require('fs');
 const path  = require('path');
 const os    = require('os');
+const logger = require('./logger');
 
 // ── Find yt-dlp regardless of how Termux sets PATH ────────────────────────
 const YTDLP_PATHS = [
   '/data/data/com.termux/files/usr/bin/yt-dlp',
   '/usr/local/bin/yt-dlp',
   '/usr/bin/yt-dlp',
+  '/bin/yt-dlp',
 ];
-const YTDLP = YTDLP_PATHS.find(p => fs.existsSync(p)) || 'yt-dlp';
+let YTDLP = YTDLP_PATHS.find(p => fs.existsSync(p)) || null;
 
-// ── Find ffmpeg ────────────────────────────────────────────────────────────
+// ── Find ffmpeg ──────────────────────────────────────────────────────────
 const FFMPEG_PATHS = [
   '/data/data/com.termux/files/usr/bin/ffmpeg',
   '/usr/local/bin/ffmpeg',
   '/usr/bin/ffmpeg',
+  '/bin/ffmpeg',
 ];
-const FFMPEG = FFMPEG_PATHS.find(p => fs.existsSync(p)) || 'ffmpeg';
+let FFMPEG = FFMPEG_PATHS.find(p => fs.existsSync(p)) || null;
+
+// ── Check if tools are available at startup ──────────────────────────────
+function checkDependencies() {
+  if (!YTDLP) {
+    logger.error('❌ yt-dlp not found in any PATH. Install with: pkg install yt-dlp');
+    return false;
+  }
+  if (!FFMPEG) {
+    logger.warn('⚠️ ffmpeg not found. Audio conversion may fail.');
+  }
+  logger.info(`✅ yt-dlp found at: ${YTDLP}`);
+  if (FFMPEG) logger.info(`✅ ffmpeg found at: ${FFMPEG}`);
+  return true;
+}
 
 const ENV = {
   ...process.env,
@@ -53,13 +70,27 @@ function fetchBuffer(url) {
 // ── Get song/video info ────────────────────────────────────────────────────
 function getSongInfo(query) {
   return new Promise(resolve => {
-    // Don't double-wrap if query already has a search prefix (scsearch1:, ytsearch1:, etc.)
+    if (!YTDLP) return resolve(null);
+    
+    // Don't double-wrap if query already has a search prefix
     const hasPrefix = query.startsWith('http') || /^[a-z]+search\d*:/.test(query);
-    const target = hasPrefix ? `"${query}"` : `"ytsearch1:${query}"`;
-    const cookieFlag = HAS_COOKIES ? `--cookies "${COOKIES_FILE}"` : '';
-    const cmd = `"${YTDLP}" --dump-single-json --no-playlist --no-warnings --quiet ${cookieFlag} ${target} 2>/dev/null`;
-    exec(cmd, { timeout: 30_000, env: ENV }, (err, stdout) => {
-      if (err || !stdout.trim()) return resolve(null);
+    const target = hasPrefix ? query : `ytsearch1:${query}`;
+    
+    const args = [
+      '--dump-single-json',
+      '--no-playlist',
+      '--no-warnings',
+      '--quiet',
+      target,
+    ];
+    
+    if (HAS_COOKIES) {
+      args.push('--cookies');
+      args.push(COOKIES_FILE);
+    }
+    
+    execFile(YTDLP, args, { timeout: 30_000, env: ENV }, (error, stdout) => {
+      if (error || !stdout.trim()) return resolve(null);
       try { resolve(JSON.parse(stdout.trim())); }
       catch (_) { resolve(null); }
     });
@@ -119,92 +150,120 @@ async function sendInfoCard(sock, jid, info, type = 'audio') {
   } catch (_) {}
 }
 
-// ── Build common bypass flags ──────────────────────────────────────────────
-function bypassFlags(url = '') {
+// ── Build bypass flags for YouTube ────────────────────────────────────────
+function getYouTubeFlags(url = '') {
+  const isYouTube = url.includes('youtu') || url.includes('youtube');
   const flags = [
     '--no-check-certificate',
     '--geo-bypass',
     '--force-ipv4',
     '--socket-timeout 30',
-    '--age-limit 99',          // allow age-restricted content
+    '--age-limit 99',
     '--ignore-no-formats-error',
   ];
-  const cookieFlag = HAS_COOKIES ? `--cookies "${COOKIES_FILE}"` : '';
-  if (cookieFlag) flags.push(cookieFlag);
 
-  if (url.includes('youtu') || !url.startsWith('http')) {
-    flags.push('--extractor-retries 3');
-    flags.push('--fragment-retries 5');
-    // Multiple player clients — ios almost always bypasses age-restriction
-    flags.push('--extractor-args "youtube:player_client=ios,web,android_embedded"');
-    flags.push('--add-header "User-Agent:com.google.ios.youtube/19.29.1 CFNetwork/1408.0.4 Darwin/22.5.0"');
-    flags.push('--add-header "Accept-Language:en-US,en;q=0.9"');
-    // Skip NSIG issues
+  if (HAS_COOKIES) {
+    flags.push('--cookies');
+    flags.push(COOKIES_FILE);
+  }
+
+  if (isYouTube) {
+    flags.push('--extractor-retries');
+    flags.push('3');
+    flags.push('--fragment-retries');
+    flags.push('5');
+    // iOS client bypasses age-restriction
+    flags.push('--extractor-args');
+    flags.push('youtube:player_client=ios,web,android_embedded');
+    flags.push('--add-header');
+    flags.push('User-Agent:com.google.ios.youtube/19.29.1 CFNetwork/1408.0.4 Darwin/22.5.0');
+    flags.push('--add-header');
+    flags.push('Accept-Language:en-US,en;q=0.9');
     flags.push('--no-check-formats');
   }
-  return flags.join(' ');
+
+  return flags;
 }
 
-// ── Friendly error ─────────────────────────────────────────────────────────
-function friendlyError(out, audioOnly, maxSizeMB) {
-  const msg = (out || '').toLowerCase();
+// ── Friendly error message ───────────────────────────────────────────────
+function friendlyError(stderr, audioOnly, maxSizeMB) {
+  const msg = (stderr || '').toLowerCase();
+  
   if (msg.includes('command not found') || msg.includes('no such file')) {
-    return '❌ *yt-dlp not installed.*\n\nRun this in Termux:\n```pkg install yt-dlp ffmpeg```';
+    return '❌ *yt-dlp not installed.*\n\nRun in Termux:\n```pkg install yt-dlp ffmpeg```';
   }
   if (msg.includes('too large') || msg.includes('max-filesize')) {
-    return `❌ *File too large* (limit: ${maxSizeMB}MB)\n\n_Try audio only: *!song <name>*_`;
+    return `❌ *File too large* (limit: ${maxSizeMB}MB)\n\n_Try: !song <name>_`;
   }
-  if (msg.includes('private')) {
-    return '🔒 *Private content.*\n\n_The uploader has restricted access._';
+  if (msg.includes('private') || msg.includes('403 forbidden')) {
+    return '🔒 *Private content.*\n\n_Uploader restricted access._';
   }
-  if (msg.includes('unavailable') || msg.includes('not available') || msg.includes('removed') || msg.includes('deleted')) {
-    return '⚠️ *Content unavailable.*\n\n_This may have been removed or is region-blocked._';
+  if (msg.includes('unavailable') || msg.includes('removed') || msg.includes('deleted')) {
+    return '⚠️ *Content unavailable.*\n\n_May be removed or region-blocked._';
   }
-  if (msg.includes('rate limit') || msg.includes('429') || msg.includes('too many request')) {
-    return '⏳ *Rate limited.*\n\n_Please wait 1-2 minutes and try again._';
+  if (msg.includes('rate limit') || msg.includes('429')) {
+    return '⏳ *Rate limited.*\n\n_Wait 1-2 minutes and try again._';
   }
-  // Age-restricted: retry with iOS client (already has bypass flags)
-  if (msg.includes('sign in') || msg.includes('login') || msg.includes('age-restricted') || msg.includes('age restricted')) {
-    return null; // null = trigger retry with alternate client
+  if (msg.includes('sign in') || msg.includes('age-restricted')) {
+    return null; // Trigger retry with alternate client
   }
-  if (msg.includes('403') || msg.includes('nsig') || msg.includes('blocked')) {
-    return null; // trigger retry
+  if (msg.includes('nsig') || msg.includes('blocked')) {
+    return null; // Trigger retry
   }
-  return null; // generic: retry
-}
-
-// ── Extract the actual output filepath from yt-dlp stdout ─────────────────
-// yt-dlp with --print after_move:filepath prints the path as the LAST non-error line
-function extractFilePath(stdout) {
-  if (!stdout) return null;
-  const lines = (stdout || '').split('\n').map(l => l.trim()).filter(Boolean);
-  // Walk from the end — find the first line that is an existing file path
-  for (let i = lines.length - 1; i >= 0; i--) {
-    const l = lines[i];
-    // Must look like an absolute path and the file must exist
-    if ((l.startsWith('/') || l.match(/^[A-Za-z]:\\/)) && fs.existsSync(l)) {
-      return l;
-    }
-  }
-  // Fallback: glob for any noorx_ temp file created in the last 5 minutes
-  try {
-    const tmp   = os.tmpdir();
-    const now   = Date.now();
-    const files = fs.readdirSync(tmp)
-      .filter(f => f.startsWith('noorx_'))
-      .map(f => ({ f, t: fs.statSync(path.join(tmp, f)).mtimeMs }))
-      .filter(x => now - x.t < 5 * 60 * 1000)
-      .sort((a, b) => b.t - a.t);
-    if (files.length) return path.join(tmp, files[0].f);
-  } catch (_) {}
   return null;
 }
 
-// ── Send the downloaded file ───────────────────────────────────────────────
+// ── Extract file path from yt-dlp output ────────────────────────────────
+function extractFilePath(stdout, stderr) {
+  if (!stdout && !stderr) return null;
+  
+  const combined = (stdout + '\n' + stderr).split('\n').map(l => l.trim()).filter(Boolean);
+  
+  // Look for [info] Downloaded ... or actual file path
+  for (let i = combined.length - 1; i >= 0; i--) {
+    const line = combined[i];
+    if ((line.startsWith('/') || line.match(/^[A-Za-z]:\\/)) && fs.existsSync(line)) {
+      return line;
+    }
+  }
+  
+  // Fallback: find recently created noorx_ file
+  try {
+    const tmp = os.tmpdir();
+    const now = Date.now();
+    const files = fs.readdirSync(tmp)
+      .filter(f => f.startsWith('noorx_'))
+      .map(f => {
+        const fullPath = path.join(tmp, f);
+        try {
+          const stat = fs.statSync(fullPath);
+          return { fullPath, t: stat.mtimeMs };
+        } catch (_) { return null; }
+      })
+      .filter(Boolean)
+      .filter(x => now - x.t < 5 * 60 * 1000) // 5 min window
+      .sort((a, b) => b.t - a.t);
+    
+    if (files.length) return files[0].fullPath;
+  } catch (_) {}
+  
+  return null;
+}
+
+// ── Send downloaded file ────────────────────────────────────────────────
 async function sendFile(sock, jid, filePath) {
   if (!filePath || !fs.existsSync(filePath)) return false;
-  const ext    = path.extname(filePath).toLowerCase().replace('.', '');
-  const buffer = fs.readFileSync(filePath);
+  
+  const ext = path.extname(filePath).toLowerCase().replace('.', '');
+  let buffer;
+  
+  try {
+    buffer = fs.readFileSync(filePath);
+  } catch (e) {
+    await sock.sendMessage(jid, { text: '❌ *Could not read file.*\n_Error: ' + e.message + '_' });
+    return false;
+  }
+
   try {
     if (['mp3','m4a','ogg','wav','opus','aac','flac'].includes(ext)) {
       await sock.sendMessage(jid, { audio: buffer, mimetype: 'audio/mpeg', ptt: false });
@@ -214,125 +273,214 @@ async function sendFile(sock, jid, filePath) {
       try {
         await sock.sendMessage(jid, { video: buffer, caption: '✅ *Download Complete!*', mimetype: 'video/mp4' });
       } catch (_) {
-        await sock.sendMessage(jid, { document: buffer, mimetype: 'video/mp4', fileName: 'video.mp4', caption: '✅ *Download Complete!*' });
+        // Fallback: send as document if video fails
+        await sock.sendMessage(jid, { 
+          document: buffer, 
+          mimetype: 'video/mp4', 
+          fileName: 'video.mp4', 
+          caption: '✅ *Download Complete!*' 
+        });
       }
     } else {
-      await sock.sendMessage(jid, { document: buffer, mimetype: 'application/octet-stream', fileName: path.basename(filePath) });
+      await sock.sendMessage(jid, { 
+        document: buffer, 
+        mimetype: 'application/octet-stream', 
+        fileName: path.basename(filePath) 
+      });
     }
     return true;
   } catch (e) {
-    await sock.sendMessage(jid, { text: '❌ *Could not send the file.*\n_Error: ' + e.message + '_' });
+    await sock.sendMessage(jid, { text: '❌ *Could not send file.*\n_Error: ' + e.message + '_' });
     return false;
   } finally {
     try { fs.unlinkSync(filePath); } catch (_) {}
   }
 }
 
-// ── Main download function ─────────────────────────────────────────────────
+// ── Run yt-dlp command ──────────────────────────────────────────────────
+function runYtdlp(args, timeout = 180000) {
+  return new Promise(resolve => {
+    if (!YTDLP) {
+      return resolve({ ok: false, stdout: '', stderr: 'yt-dlp not found' });
+    }
+
+    const child = execFile(YTDLP, args, { timeout, env: ENV }, (error, stdout, stderr) => {
+      resolve({
+        ok: !error,
+        stdout: stdout || '',
+        stderr: stderr || '',
+        error
+      });
+    });
+  });
+}
+
+// ── Main download function ──────────────────────────────────────────────
 async function ytdlpDownload(sock, jid, url, opts = {}) {
   const { audioOnly = false, maxSizeMB = 40, query = null, showInfo = false } = opts;
 
-  // Show info card first if requested
+  if (!YTDLP) {
+    await sock.sendMessage(jid, {
+      text: '❌ *yt-dlp not installed.*\n\nRun in Termux:\n```pkg install yt-dlp ffmpeg```'
+    });
+    return false;
+  }
+
+  // Show info card if requested
   if (showInfo) {
     const info = await getSongInfo(query || url);
-    if (info) await sendInfoCard(sock, jid, info, audioOnly ? 'audio' : 'video');
-    else await sock.sendMessage(jid, { text: '⏳ Found it! Downloading now, please wait...' });
+    if (info) {
+      await sendInfoCard(sock, jid, info, audioOnly ? 'audio' : 'video');
+    } else {
+      await sock.sendMessage(jid, { text: '⏳ Found it! Downloading now, please wait...' });
+    }
   }
 
-  // Respect existing search prefixes (scsearch1:, ytsearch1:, etc.)
-  const hasSearchPrefix = query && /^[a-z]+search\d*:/.test(query);
-  const target      = query ? (hasSearchPrefix ? query : `ytsearch1:${query}`) : (url || '');
-  const rawUrl      = url   || '';
-  const stamp       = Date.now() + '_' + Math.random().toString(36).slice(2,6);
+  // Determine target (URL or search query)
+  const target = url || (query ? `ytsearch1:${query}` : null);
+  if (!target) {
+    await sock.sendMessage(jid, { text: '❌ No URL or query provided.' });
+    return false;
+  }
+
+  const stamp = Date.now() + '_' + Math.random().toString(36).slice(2, 6);
   const outTemplate = path.join(os.tmpdir(), `noorx_${stamp}.%(ext)s`);
 
-  const audioFmt = '-f bestaudio/best -x --audio-format mp3 --audio-quality 0';
-  const videoFmt = '-f "bestvideo[ext=mp4][height<=720]+bestaudio[ext=m4a]/best[ext=mp4][height<=720]/best[height<=480]/best[ext=mp4]/best"';
-  const fmt      = audioOnly ? audioFmt : videoFmt;
-  const bypass   = bypassFlags(rawUrl);
-  const ffmpegFlag = fs.existsSync(FFMPEG) ? `--ffmpeg-location "${FFMPEG}"` : '';
+  // Build arguments array (SAFE - no shell injection)
+  const buildArgs = (extraClientArg = null) => {
+    const args = [];
+    
+    // Format selection
+    if (audioOnly) {
+      args.push('-f', 'bestaudio/best');
+      args.push('-x');
+      args.push('--audio-format', 'mp3');
+      args.push('--audio-quality', '0');
+    } else {
+      args.push('-f', 'bestvideo[ext=mp4][height<=720]+bestaudio[ext=m4a]/best[ext=mp4][height<=720]/best[height<=480]/best[ext=mp4]/best');
+    }
 
-  // Build a command variant
-  const buildCmd = (extraFlags = '') => [
-    `"${YTDLP}"`,
-    fmt,
-    bypass,
-    ffmpegFlag,
-    extraFlags,
-    `--max-filesize ${maxSizeMB}m`,
-    '--no-playlist',
-    '--no-part',
-    '--no-warnings',
-    `--output "${outTemplate}"`,
-    '--print after_move:filepath',
-    `"${target}"`,
-  ].filter(Boolean).join(' ') + ' 2>&1';
+    // Common args
+    args.push('--no-playlist');
+    args.push('--no-part');
+    args.push('--no-warnings');
+    args.push('--max-filesize', `${maxSizeMB}m`);
+    args.push('--output', outTemplate);
+    args.push('--print', 'after_move:filepath');
 
-  // Attempt 1: standard command
-  const result1 = await runCmd(buildCmd(), 180_000);
-  if (result1.ok) {
-    const fp = extractFilePath(result1.out);
-    if (fp) return sendFile(sock, jid, fp);
+    // YouTube-specific flags
+    const ytFlags = getYouTubeFlags(url || '');
+    args.push(...ytFlags);
+
+    // Override client if specified
+    if (extraClientArg) {
+      args.push('--extractor-args', `youtube:player_client=${extraClientArg}`);
+    }
+
+    // Add ffmpeg location if found
+    if (FFMPEG) {
+      args.push('--ffmpeg-location', FFMPEG);
+    }
+
+    // Target (URL or search)
+    args.push(target);
+
+    return args;
+  };
+
+  // Attempt 1: Standard download
+  logger.info(`📥 Downloading: ${target}`);
+  let result = await runYtdlp(buildArgs(), 180000);
+  
+  if (result.ok) {
+    const fp = extractFilePath(result.stdout, result.stderr);
+    if (fp) {
+      logger.info(`✅ Download complete: ${fp}`);
+      return await sendFile(sock, jid, fp);
+    }
   }
 
-  // Check if we should retry or give a friendly error
-  const friendly = friendlyError(result1.out, audioOnly, maxSizeMB);
+  // Check for friendly error
+  const friendly = friendlyError(result.stderr, audioOnly, maxSizeMB);
   if (friendly) {
     await sock.sendMessage(jid, { text: friendly });
     return false;
   }
 
-  // Attempt 2: force iOS client (bypasses age-restriction + most sign-in walls)
+  // Attempt 2: iOS client
+  logger.info(`🔄 Retrying with iOS client...`);
   await sock.sendMessage(jid, { text: '🔄 _Retrying with alternate method..._' });
-  const iosFlags = '--extractor-args "youtube:player_client=ios" --add-header "User-Agent:com.google.ios.youtube/19.29.1 CFNetwork/1408.0.4 Darwin/22.5.0"';
-  const result2  = await runCmd(buildCmd(iosFlags), 150_000);
-  if (result2.ok) {
-    const fp = extractFilePath(result2.out);
-    if (fp) return sendFile(sock, jid, fp);
+  result = await runYtdlp(buildArgs('ios'), 150000);
+  
+  if (result.ok) {
+    const fp = extractFilePath(result.stdout, result.stderr);
+    if (fp) {
+      logger.info(`✅ Download complete (iOS): ${fp}`);
+      return await sendFile(sock, jid, fp);
+    }
   }
 
-  // Attempt 3: android_embedded client (also bypasses age gates)
-  const androidFlags = '--extractor-args "youtube:player_client=android_embedded,android" --add-header "User-Agent:com.google.android.youtube/17.36.4(Linux; U; Android 11) gzip"';
-  const result3 = await runCmd(buildCmd(androidFlags), 150_000);
-  if (result3.ok) {
-    const fp = extractFilePath(result3.out);
-    if (fp) return sendFile(sock, jid, fp);
+  // Attempt 3: Android embedded client
+  logger.info(`🔄 Retrying with Android client...`);
+  result = await runYtdlp(buildArgs('android_embedded,android'), 150000);
+  
+  if (result.ok) {
+    const fp = extractFilePath(result.stdout, result.stderr);
+    if (fp) {
+      logger.info(`✅ Download complete (Android): ${fp}`);
+      return await sendFile(sock, jid, fp);
+    }
   }
 
-  // Attempt 4: simplest possible fallback — best format, no quality constraints
-  const stamp2       = Date.now() + '_' + Math.random().toString(36).slice(2,6);
-  const outTemplate2 = path.join(os.tmpdir(), `noorx_${stamp2}.%(ext)s`);
-  const fallbackCmd  = `"${YTDLP}" -f best ${bypass} ${ffmpegFlag} --max-filesize ${maxSizeMB}m --no-playlist --no-part --no-warnings --output "${outTemplate2}" --print after_move:filepath "${target}" 2>&1`;
-  const result4 = await runCmd(fallbackCmd, 120_000);
-  if (result4.ok) {
-    const fp = extractFilePath(result4.out);
-    if (fp) return sendFile(sock, jid, fp);
+  // Attempt 4: Simplest fallback
+  logger.info(`🔄 Retrying with best format...`);
+  const args = ['-f', 'best'];
+  args.push('--no-playlist', '--no-part', '--no-warnings');
+  args.push('--max-filesize', `${maxSizeMB}m`);
+  args.push('--output', path.join(os.tmpdir(), `noorx_fallback_${Date.now()}.%(ext)s`));
+  args.push('--print', 'after_move:filepath');
+  args.push(...getYouTubeFlags(url || ''));
+  if (FFMPEG) args.push('--ffmpeg-location', FFMPEG);
+  args.push(target);
+  
+  result = await runYtdlp(args, 120000);
+  
+  if (result.ok) {
+    const fp = extractFilePath(result.stdout, result.stderr);
+    if (fp) {
+      logger.info(`✅ Download complete (fallback): ${fp}`);
+      return await sendFile(sock, jid, fp);
+    }
   }
 
   // All attempts failed
-  const errLine = (result1.out || result4.out || '').split('\n')
-    .find(l => l.trim() && !l.startsWith('[') && !l.startsWith('WARNING')) || 'Unknown error';
+  const errLine = (result.stderr || result.stdout || '').split('\n')
+    .find(l => l.trim() && !l.startsWith('[')) || 'Unknown error';
+
+  logger.error(`❌ Download failed: ${errLine}`);
 
   await sock.sendMessage(jid, {
     text:
       '❌ *Download failed.*\n\n' +
-      '_' + errLine.slice(0, 200) + '_\n\n' +
+      '_' + errLine.slice(0, 150) + '_\n\n' +
       '*Tips:*\n' +
       '• Update yt-dlp: `pip install -U yt-dlp`\n' +
-      '• For YouTube try: `!song <name>` (uses SoundCloud)\n' +
-      '• Age-restricted videos cannot be downloaded without cookies',
+      '• Check internet connection\n' +
+      '• Try: `!song <name>` (alternate source)\n' +
+      '• Age-restricted: need cookies.txt',
   });
   return false;
 }
 
-// ── Helper: run a shell command and return {ok, out} ──────────────────────
-function runCmd(cmd, timeout) {
-  return new Promise(resolve => {
-    exec(cmd, { timeout, env: ENV }, (error, stdout) => {
-      const out = (stdout || '').trim();
-      resolve({ ok: !error, out });
-    });
-  });
-}
+// Check dependencies on load
+checkDependencies();
 
-module.exports = { ytdlpDownload, sendFile, fetchBuffer, getSongInfo, sendInfoCard };
+module.exports = { 
+  ytdlpDownload, 
+  sendFile, 
+  fetchBuffer, 
+  getSongInfo, 
+  sendInfoCard,
+  checkDependencies
+};
+

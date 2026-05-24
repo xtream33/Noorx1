@@ -302,7 +302,24 @@ async function createSocket(userId, phoneNumber, sessDir, opts = {}) {
       }
 
       if (opts.requestCode) {
-        logger.info('[' + userId + '] Pairing socket closed');
+        // During pairing, WA disconnects and reconnects as part of the auth exchange.
+        // We must NOT kill the socket here — reconnect WITHOUT requestCode=true
+        // so Baileys can complete the handshake. The existing code/session stays valid.
+        if (statusCode === DisconnectReason.loggedOut || statusCode === 401) {
+          // Genuinely failed — user will need to re-pair
+          logger.info('[' + userId + '] Pairing failed — user must try again');
+          return;
+        }
+        // Normal auth exchange disconnect — reconnect to let WA finish linking
+        logger.info('[' + userId + '] Pairing auth exchange — reconnecting in 3s...');
+        setTimeout(() => {
+          if (!sessions[userId]) return;
+          createSocket(userId, phoneNumber, sessDir, {
+            requestCode: false, // DO NOT re-request code — use existing auth
+            onOpen: opts.onOpen,
+            onFail: opts.onFail,
+          }).catch(() => {});
+        }, 3000);
         return;
       }
 

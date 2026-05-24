@@ -1,1 +1,8 @@
-[]
+[
+  {
+    "userId": "user_1779395958748_256772433078",
+    "reason": "Banned by admin",
+    "restrictedAt": "2026-05-21T21:21:38.416Z",
+    "restrictedBy": "admin"
+  }
+]
